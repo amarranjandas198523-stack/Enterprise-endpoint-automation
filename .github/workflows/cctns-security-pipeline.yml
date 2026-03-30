@@ -1,0 +1,38 @@
+name: CCTNS E2E Security Automation Pipeline
+
+on:
+  schedule:
+    # Run every 5 minutes (GitHub Actions minimum interval)
+    # Note: To achieve true 1-minute execution, self-hosted runners or external cron services are required.
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: 'Target URL for Security & E2E Validation'
+        required: true
+        default: 'https://example.com'
+
+jobs:
+  security-e2e-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Execute Security & Availability Validation
+        env:
+          TARGET_URL: ${{ github.event.inputs.target_url || secrets.TARGET_URL || 'https://example.com' }}
+        run: |
+          echo "Running Advanced CCTNS Automation against $TARGET_URL"
+          python Security-Validation/cctns_e2e_sec_test.py
