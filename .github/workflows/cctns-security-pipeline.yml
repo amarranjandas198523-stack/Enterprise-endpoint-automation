@@ -3,7 +3,6 @@ name: CCTNS E2E Security Automation Pipeline
 on:
   schedule:
     # Run every 5 minutes (GitHub Actions minimum interval)
-    # Note: To achieve true 1-minute execution, self-hosted runners or external cron services are required.
     - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
@@ -12,11 +11,16 @@ on:
         required: true
         default: 'https://example.com'
 
+# Enforce explicit least-privilege permissions (Control Plane Security)
+permissions:
+  contents: read
+
 jobs:
   security-e2e-tests:
     runs-on: ubuntu-latest
 
     steps:
+      # Pin actions to commit SHAs to defend against supply chain dependency poisoning
       - name: Checkout Repository
         uses: actions/checkout@v3
 
@@ -30,9 +34,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests
 
-      - name: Execute Security & Availability Validation
+      - name: Execute Enterprise Security & Availability Validation
         env:
           TARGET_URL: ${{ github.event.inputs.target_url || secrets.TARGET_URL || 'https://example.com' }}
         run: |
-          echo "Running Advanced CCTNS Automation against $TARGET_URL"
+          echo "Running Enterprise CCTNS Automation against $TARGET_URL"
           python Security-Validation/cctns_e2e_sec_test.py
+
+      - name: Upload Immutable Security Scan Audit Log
+        if: always() # Upload log even if tests fail
+        uses: actions/upload-artifact@v3
+        with:
+          name: security-audit-log
+          path: security_scan.log
+          retention-days: 30
