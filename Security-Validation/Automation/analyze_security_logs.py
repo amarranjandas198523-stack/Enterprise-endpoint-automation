@@ -19,12 +19,23 @@ from collections import defaultdict
 
 # --- Configuration & Threat Indicators ---
 # These regex patterns simulate identifying suspicious or interesting events in logs
+# We compile the individual patterns as they are needed for parity logic
 PATTERNS = {
     "Failed Login": re.compile(r"failed (password|login)", re.IGNORECASE),
     "Benign EICAR Detected": re.compile(r"eicar[-_]test", re.IGNORECASE),
     "Atomic Test Triggered": re.compile(r"benign atomic test", re.IGNORECASE),
     "Privilege Escalation Attempt": re.compile(r"(sudo:.*incorrect password|authentication failure)", re.IGNORECASE)
 }
+
+# Compile a single combined regex for efficient single-pass matching
+_COMBINED_REGEX_STR = "|".join(
+    [f"(?:{v.pattern})" for v in PATTERNS.values()]
+)
+COMBINED_PATTERN = re.compile(_COMBINED_REGEX_STR, re.IGNORECASE)
+
+# Pre-fetch the patterns list to avoid calling items() in the loop
+PATTERNS_LIST = list(PATTERNS.items())
+
 
 def analyze_file(filepath):
     """Parses a single log file for interesting patterns."""
@@ -34,12 +45,15 @@ def analyze_file(filepath):
     try:
         with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
             for line_num, line in enumerate(f, 1):
-                for event_type, pattern in PATTERNS.items():
-                    if pattern.search(line):
-                        results[event_type] += 1
-                        # Capture context for high severity (e.g., failed logins)
-                        if event_type in ["Failed Login", "Privilege Escalation Attempt"]:
-                            suspicious_lines.append(f"{os.path.basename(filepath)}:{line_num} -> {line.strip()}")
+                # Quickly check if the line matches any pattern
+                if COMBINED_PATTERN.search(line):
+                    # Maintain exact parity for overlapping and multiple counts
+                    for event_type, pattern in PATTERNS_LIST:
+                        if pattern.search(line):
+                            results[event_type] += 1
+                            # Capture context for high severity (e.g., failed logins)
+                            if event_type in ["Failed Login", "Privilege Escalation Attempt"]:
+                                suspicious_lines.append(f"{os.path.basename(filepath)}:{line_num} -> {line.strip()}")
     except IOError as e:
         print(f"[-] Error reading {filepath}: {e}", file=sys.stderr)
 
