@@ -49,6 +49,7 @@ const db = new sqlite3.Database(dbPath, (err) => {
                     const productsPath = path.resolve(__dirname, '../data/products.json');
                     const productsData = JSON.parse(fs.readFileSync(productsPath, 'utf8'));
 
+                    db.run('BEGIN TRANSACTION');
                     const stmt = db.prepare(`INSERT INTO products (id, name, category, description, price, image, soil_type) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
                     productsData.forEach(p => {
@@ -56,7 +57,13 @@ const db = new sqlite3.Database(dbPath, (err) => {
                     });
 
                     stmt.finalize();
-                    console.log("Products seeded successfully.");
+                    db.run('COMMIT', (err) => {
+                        if (err) {
+                            console.error("Error committing transaction during seed:", err);
+                        } else {
+                            console.log("Products seeded successfully.");
+                        }
+                    });
                 } else {
                     console.log(`Products table already contains ${row.count} items. Skipping seed.`);
                 }
