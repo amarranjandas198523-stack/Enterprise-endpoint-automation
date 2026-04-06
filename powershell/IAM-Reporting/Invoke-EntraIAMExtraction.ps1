@@ -142,11 +142,6 @@ function Invoke-GraphRequestWithRetry {
 # Authentication & Token Management
 # ==============================================================================
 
-function Connect-EntraUsingManagedIdentity {
-    # Stub for backward compatibility if ever called directly from another module
-    return Get-GraphToken
-}
-
 $Global:GraphToken = $null
 $Global:GraphTokenExpiry = $null
 $Global:MonitorToken = $null
