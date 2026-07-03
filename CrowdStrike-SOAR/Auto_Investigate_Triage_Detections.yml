@@ -1,0 +1,111 @@
+name: Automated Investigation and Triage for New Detections
+description: Automatically collects artifacts for new detections, runs an automated investigation, and conditionally closes false positives while keeping true positives in progress for analyst review.
+version: 1
+
+trigger:
+  node_id: trigger_1
+  type: event
+  event_type: detection
+
+nodes:
+  - id: trigger_1
+    name: Detection Trigger
+    type: trigger
+    next_nodes:
+      - collect_device_details
+
+  - id: collect_device_details
+    name: Collect Device Details
+    type: action
+    app: crowdstrike_falcon
+    action_id: get_device_details
+    inputs:
+      device_id: '{{ trigger.device_id }}'
+    next_nodes:
+      - collect_network_connections
+
+  - id: collect_network_connections
+    name: Collect Network Connections
+    type: action
+    app: crowdstrike_falcon
+    action_id: network_search
+    inputs:
+      device_id: '{{ trigger.device_id }}'
+      time_window: 24h
+    next_nodes:
+      - collect_process_execution
+
+  - id: collect_process_execution
+    name: Collect Process Execution
+    type: action
+    app: crowdstrike_falcon
+    action_id: process_search
+    inputs:
+      device_id: '{{ trigger.device_id }}'
+      process_id: '{{ trigger.process_id }}'
+    next_nodes:
+      - run_automated_investigation
+
+  - id: run_automated_investigation
+    name: Run Automated Investigation
+    type: action
+    app: crowdstrike_falcon
+    action_id: investigate_detection
+    inputs:
+      detection_id: '{{ trigger.detection_id }}'
+    next_nodes:
+      - evaluate_investigation_result
+
+  - id: evaluate_investigation_result
+    name: Evaluate Investigation Result
+    type: condition
+    branches:
+      - name: False Positive
+        condition: '{{ nodes.run_automated_investigation.result.verdict }} == "False Positive"'
+        next_nodes:
+          - close_detection
+      - name: True Positive
+        condition: '{{ nodes.run_automated_investigation.result.verdict }} == "True Positive"'
+        next_nodes:
+          - set_in_progress
+
+  - id: close_detection
+    name: Close Detection
+    type: action
+    app: crowdstrike_falcon
+    action_id: update_detection
+    inputs:
+      detection_id: '{{ trigger.detection_id }}'
+      status: closed
+      comment: Auto-closed as False Positive by Automated Investigation
+    next_nodes: []
+
+  - id: set_in_progress
+    name: Set Detection to In Progress
+    type: action
+    app: crowdstrike_falcon
+    action_id: update_detection
+    inputs:
+      detection_id: '{{ trigger.detection_id }}'
+      status: in_progress
+      comment: True Positive confirmed by Automated Investigation. Awaiting manual analyst review.
+    next_nodes:
+      - notify_analyst
+
+  - id: notify_analyst
+    name: Notify Security Team
+    type: action
+    app: email
+    action_id: send_email
+    inputs:
+      to: security.incidents@e-arc.com
+      subject: 'URGENT: True Positive Detection Investigated (ID: {{ trigger.detection_id }})'
+      body: |
+        An automated investigation has concluded that a recent detection is a True Positive.
+
+        Detection ID: {{ trigger.detection_id }}
+        Device: {{ nodes.collect_device_details.result.hostname }}
+
+        The detection status has been updated to 'In Progress'. Artifacts have been collected.
+        Please review immediately.
+    next_nodes: []
