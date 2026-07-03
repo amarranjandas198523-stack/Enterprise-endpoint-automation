@@ -1,0 +1,150 @@
+name: "Core Automation: Automated Detection Triage with OSINT"
+version: "1.1.0"
+author: "Security Automation Team"
+description: >
+  Universal SOAR Fusion workflow to automate the initial investigation of detections.
+  Collects internal artifacts (device, process, network), queries internal Threat Intelligence
+  and external OSINT (VirusTotal), evaluates the detection as True Positive or False Positive,
+  auto-closes FPs, and escalates True Positives for analyst review via Email.
+category: "Triage & Response"
+
+trigger:
+  type: event
+  event_category: Detections
+  event_type: DetectionCreated
+  conditions:
+    - field: detection.status
+      operator: equals
+      value: "new"
+
+workflow_variables:
+  - name: soc_email_address
+    description: "Email address for SOC alerts"
+    default: "security.incidents@e-arc.com"
+    type: string
+  - name: vt_api_key
+    description: "VirusTotal API Key for OSINT lookups"
+    default: "YOUR_VT_API_KEY_HERE"
+    type: string
+
+steps:
+  - id: step_get_detection_details
+    name: "Enrich: Get Detection Details"
+    action: Falcon.GetDetectionDetails
+    description: "Retrieves full metadata for the newly created detection."
+    inputs:
+      detection_id: "{{ trigger.event.detection_id }}"
+    next: step_get_device_details
+
+  - id: step_get_device_details
+    name: "Enrich: Get Device Details"
+    action: Falcon.GetDeviceDetails
+    description: "Collects endpoint artifacts and device context."
+    inputs:
+      device_id: "{{ step_get_detection_details.results.device_id }}"
+    next: step_get_process_details
+
+  - id: step_get_process_details
+    name: "Enrich: Get Process Details"
+    action: Falcon.GetProcessDetails
+    description: "Collects process tree and execution artifacts."
+    inputs:
+      device_id: "{{ step_get_detection_details.results.device_id }}"
+      process_id: "{{ step_get_detection_details.results.process_id }}"
+    next: step_threat_intel_lookup
+
+  - id: step_threat_intel_lookup
+    name: "Enrich: Internal Threat Intel Lookup"
+    action: ThreatIntel.QueryHashes
+    description: "Queries internal and global Threat Intel for the process hash."
+    inputs:
+      hashes:
+        - "{{ step_get_process_details.results.sha256 }}"
+    next: step_osint_vt_lookup
+
+  - id: step_osint_vt_lookup
+    name: "Enrich: OSINT VirusTotal Lookup"
+    action: Http.Request
+    description: "Queries VirusTotal for public OSINT intelligence on the hash."
+    inputs:
+      url: "https://www.virustotal.com/api/v3/files/{{ step_get_process_details.results.sha256 }}"
+      method: GET
+      headers:
+        x-apikey: "{{ workflow_variables.vt_api_key }}"
+    next: step_evaluate_triage
+
+  - id: step_evaluate_triage
+    name: "Decision: True Positive vs False Positive"
+    action: Logic.Condition
+    description: "Analyzes collected artifacts to determine confidence level."
+    inputs:
+      conditions:
+        - name: "False Positive Path"
+          logic:
+            AND:
+              - field: step_threat_intel_lookup.results.malicious_count
+                operator: equals
+                value: 0
+              - field: step_osint_vt_lookup.results.data.attributes.last_analysis_stats.malicious
+                operator: less_than
+                value: 3
+              - field: step_get_detection_details.results.severity
+                operator: in
+                value: ["Low", "Informational"]
+          next: step_close_false_positive
+
+        - name: "True Positive Path"
+          logic:
+            OR:
+              - field: step_threat_intel_lookup.results.malicious_count
+                operator: greater_than
+                value: 0
+              - field: step_osint_vt_lookup.results.data.attributes.last_analysis_stats.malicious
+                operator: greater_than_or_equals
+                value: 3
+              - field: step_get_detection_details.results.severity
+                operator: in
+                value: ["Medium", "High", "Critical"]
+          next: step_escalate_true_positive
+
+  - id: step_close_false_positive
+    name: "Action: Auto-Close False Positive"
+    action: Falcon.UpdateDetection
+    description: "Closes the detection automatically based on clean artifacts."
+    inputs:
+      detection_id: "{{ trigger.event.detection_id }}"
+      status: "closed"
+      resolution: "false_positive"
+      comment: "Automated SOAR Triage: Artifact collection completed. Internal TI and VirusTotal OSINT confirm benign status. Auto-closed as False Positive."
+    next: end
+
+  - id: step_escalate_true_positive
+    name: "Action: Escalate True Positive"
+    action: Falcon.UpdateDetection
+    description: "Moves the true positive detection to In Progress for human review."
+    inputs:
+      detection_id: "{{ trigger.event.detection_id }}"
+      status: "in_progress"
+      assigned_to: "soc_analysts_queue"
+      comment: "Automated SOAR Triage: Artifact collection completed. Potential True Positive identified based on internal TI, VirusTotal OSINT, or high Severity. Escalated for manual review."
+    next: step_notify_analyst_email
+
+  - id: step_notify_analyst_email
+    name: "Notification: Alert SOC Team via Email"
+    action: Notifications.SendEmail
+    description: "Sends an email notification to the SOC alerting distribution list."
+    inputs:
+      to: "{{ workflow_variables.soc_email_address }}"
+      subject: "🚨 CRITICAL: True Positive Detection Escalated - ID: {{ trigger.event.detection_id }}"
+      body: |
+        A new True Positive detection has been escalated to 'In Progress'.
+
+        Detection ID: {{ trigger.event.detection_id }}
+        Hostname: {{ step_get_device_details.results.hostname }}
+        Severity: {{ step_get_detection_details.results.severity }}
+        Process Name: {{ step_get_process_details.results.file_name }}
+        Process Hash: {{ step_get_process_details.results.sha256 }}
+        VirusTotal Malicious Score: {{ step_osint_vt_lookup.results.data.attributes.last_analysis_stats.malicious | default(0) }}
+
+        Action Required: Analyst investigation required immediately. All initial artifacts have been collected.
+    next: end
