@@ -1,0 +1,97 @@
+name: "Advanced Threat Triage & Auto-Remediation (June 2026)"
+description: "A highly sophisticated Fusion SOAR workflow that dynamically evaluates threat intel, AI confidence, and prevalence to auto-close False Positives or escalate True Positives."
+trigger:
+  type: event
+  event_type: detection_created
+  conditions:
+    - field: detection.severity
+      operator: IN
+      value: ["Low", "Medium", "High", "Critical"]
+
+nodes:
+  - id: node_1
+    name: "Enrich Detection Data"
+    type: action
+    action: crowdstrike.falcon.enrich_detection
+    inputs:
+      detection_id: "{{ trigger.detection.id }}"
+    next: node_2
+
+  - id: node_2
+    name: "Evaluate False Positive Conditions"
+    type: condition
+    conditions:
+      logic: AND
+      rules:
+        - field: "{{ node_1.output.ai_malicious_confidence }}"
+          operator: LESS_THAN
+          value: 30
+        - field: "{{ node_1.output.global_prevalence }}"
+          operator: GREATER_THAN
+          value: "High"
+        - field: "{{ node_1.output.threat_intel.actor }}"
+          operator: IS_EMPTY
+          value: true
+    on_true: node_3_fp
+    on_false: node_4_tp
+
+  - id: node_3_fp
+    name: "Auto-Close False Positive"
+    type: action
+    action: crowdstrike.falcon.update_detection
+    inputs:
+      detection_id: "{{ trigger.detection.id }}"
+      status: "Closed"
+      resolution: "False Positive"
+      comment: "Auto-closed by Fusion SOAR. Low AI confidence, high global prevalence, and no associated threat actor."
+    next: node_end
+
+  - id: node_4_tp
+    name: "Check Host Criticality"
+    type: condition
+    conditions:
+      logic: OR
+      rules:
+        - field: "{{ trigger.detection.host.tags }}"
+          operator: CONTAINS
+          value: "CrownJewel"
+        - field: "{{ trigger.detection.host.tags }}"
+          operator: CONTAINS
+          value: "Production_Server"
+    on_true: node_5_escalate_critical
+    on_false: node_6_escalate_standard
+
+  - id: node_5_escalate_critical
+    name: "Escalate Critical True Positive"
+    type: action
+    action: crowdstrike.falcon.update_detection
+    inputs:
+      detection_id: "{{ trigger.detection.id }}"
+      status: "In Progress"
+      priority: "Critical"
+      comment: "True Positive on highly critical asset. Escalate immediately."
+    next: node_7_notify
+
+  - id: node_6_escalate_standard
+    name: "Escalate Standard True Positive"
+    type: action
+    action: crowdstrike.falcon.update_detection
+    inputs:
+      detection_id: "{{ trigger.detection.id }}"
+      status: "In Progress"
+      priority: "High"
+      comment: "True Positive on standard asset. Escalate for review."
+    next: node_7_notify
+
+  - id: node_7_notify
+    name: "Notify SOC Team"
+    type: action
+    action: integrations.slack.send_message
+    inputs:
+      channel: "#soc-alerts"
+      message: "🚨 *Fusion SOAR Alert* 🚨\nDetection {{ trigger.detection.id }} marked as In Progress. Priority: High/Critical. Host: {{ trigger.detection.host.hostname }}. AI Score: {{ node_1.output.ai_malicious_confidence }}."
+    next: node_end
+
+  - id: node_end
+    name: "End Workflow"
+    type: end
