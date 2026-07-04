@@ -1,0 +1,113 @@
+name: Automated Detection Triage - FP Closure & TP Escalation
+description: Automatically investigates new detections by collecting internal artifacts. Evaluates the findings to either automatically close false positives or escalate true positives to the SOC team.
+schema_version: "2026.06"
+
+trigger:
+  node_id: trigger_1
+  type: event
+  event_class: DetectionEvent
+  conditions:
+    - field: event.status
+      operator: EQUALS
+      value: "new"
+
+nodes:
+  - node_id: collect_host_artifacts
+    type: action
+    action_type: GetHostDetails
+    description: "Collect internal artifacts for the host."
+    inputs:
+      device_id: "{{trigger.event.device_id}}"
+    next_nodes:
+      - collect_process_artifacts
+
+  - node_id: collect_process_artifacts
+    type: action
+    action_type: GetProcessDetails
+    description: "Collect internal artifacts for the specific process."
+    inputs:
+      process_id: "{{trigger.event.process_id}}"
+    next_nodes:
+      - analyze_artifacts_internal
+
+  - node_id: analyze_artifacts_internal
+    type: action
+    action_type: AutomatedInvestigation
+    description: "Perform automated investigation on the gathered host and process artifacts."
+    inputs:
+      host_data: "{{collect_host_artifacts.result}}"
+      process_data: "{{collect_process_artifacts.result}}"
+      detection_data: "{{trigger.event}}"
+    next_nodes:
+      - decision_gateway
+
+  - node_id: decision_gateway
+    type: condition
+    description: "Route based on automated investigation outcome (False Positive vs True Positive)."
+    branches:
+      - name: Path_False_Positive
+        conditions:
+          - field: "{{analyze_artifacts_internal.result.verdict}}"
+            operator: EQUALS
+            value: "false_positive"
+        next_nodes:
+          - action_close_detection
+
+      - name: Path_True_Positive
+        conditions:
+          - field: "{{analyze_artifacts_internal.result.verdict}}"
+            operator: NOT_EQUALS
+            value: "false_positive"
+        next_nodes:
+          - action_escalate_detection
+
+  - node_id: action_close_detection
+    type: action
+    action_type: UpdateDetection
+    description: "Update the detection status to closed."
+    inputs:
+      detection_id: "{{trigger.event.detection_id}}"
+      status: "closed"
+      comment: "Automated investigation determined this to be a False Positive. Closing detection automatically."
+    next_nodes:
+      - action_notify_fp_closure
+
+  - node_id: action_notify_fp_closure
+    type: action
+    action_type: SendEmailNotification
+    description: "Notify the security incidents distribution list about the false positive closure."
+    inputs:
+      recipients:
+        - "security.incidents@e-arc.com"
+      subject: "[Auto-Closed] False Positive Detection: {{trigger.event.detection_id}}"
+      body: |
+        The following detection was automatically closed as a False Positive:
+        Detection ID: {{trigger.event.detection_id}}
+        Host: {{trigger.event.hostname}}
+        Automated analysis has verified the internal artifacts and resolved the alert.
+
+  - node_id: action_escalate_detection
+    type: action
+    action_type: UpdateDetection
+    description: "Update the detection status to in progress for analyst review."
+    inputs:
+      detection_id: "{{trigger.event.detection_id}}"
+      status: "in_progress"
+      assigned_to: "soc_tier_1"
+      comment: "Automated investigation requires manual review. Leaving 'In Progress' for analyst triage."
+    next_nodes:
+      - action_notify_tp_escalation
+
+  - node_id: action_notify_tp_escalation
+    type: action
+    action_type: SendEmailNotification
+    description: "Notify the security incidents distribution list about the true positive escalation."
+    inputs:
+      recipients:
+        - "security.incidents@e-arc.com"
+      subject: "[ACTION REQUIRED] Escalated Detection: {{trigger.event.detection_id}}"
+      body: |
+        The following detection requires immediate manual review:
+        Detection ID: {{trigger.event.detection_id}}
+        Host: {{trigger.event.hostname}}
+        Status has been set to In Progress. Please check the Falcon console.
