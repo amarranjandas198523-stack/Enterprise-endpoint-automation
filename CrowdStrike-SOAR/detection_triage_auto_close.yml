@@ -1,0 +1,94 @@
+schema_version: "2026-06-01"
+workflow:
+  name: "Detection Triage and Auto-Close"
+  description: "Core automation SOAR Fusion workflow for automatically triaging new detections. It collects internal artifacts, evaluates them to distinguish false positives from true positives, auto-closes false positives, and escalates true positives to analysts."
+  enabled: true
+
+  trigger:
+    id: "trigger_new_detection"
+    type: "event"
+    event_type: "DetectionEvent"
+    filter:
+      operator: "AND"
+      conditions:
+        - field: "status"
+          operator: "EQUALS"
+          value: "new"
+
+  nodes:
+    - id: "collect_internal_artifacts"
+      name: "Internal Artifact Collection and Enrichment"
+      type: "action"
+      app: "crowdstrike_intel"
+      action: "enrich_indicators"
+      parameters:
+        indicators: "{{ trigger.event.indicators }}"
+        include_internal_intel: true
+      next_node: "evaluate_triage"
+
+    - id: "evaluate_triage"
+      name: "Determine True or False Positive"
+      type: "condition"
+      branches:
+        - name: "False Positive"
+          condition:
+            operator: "AND"
+            conditions:
+              - field: "{{ nodes.collect_internal_artifacts.output.malicious_confidence }}"
+                operator: "EQUALS"
+                value: "low"
+              - field: "{{ nodes.collect_internal_artifacts.output.internal_threat_score }}"
+                operator: "LESS_THAN"
+                value: 30
+          next_node: "auto_close_false_positive"
+        - name: "True Positive"
+          condition:
+            operator: "DEFAULT"
+          next_node: "update_true_positive"
+
+    - id: "auto_close_false_positive"
+      name: "Auto-close False Positive"
+      type: "action"
+      app: "crowdstrike_falcon"
+      action: "update_detection"
+      parameters:
+        detection_id: "{{ trigger.event.detection_id }}"
+        status: "closed"
+        resolution: "false_positive"
+        comment: "Automatically closed by Fusion SOAR workflow: Artifact collection indicates false positive based on internal investigation."
+      next_node: "end_workflow"
+
+    - id: "update_true_positive"
+      name: "Update True Positive Status"
+      type: "action"
+      app: "crowdstrike_falcon"
+      action: "update_detection"
+      parameters:
+        detection_id: "{{ trigger.event.detection_id }}"
+        status: "in_progress"
+        assigned_to: "security_analyst_team"
+      next_node: "notify_analysts"
+
+    - id: "notify_analysts"
+      name: "Notify Security Analysts"
+      type: "action"
+      app: "email_notification"
+      action: "send_email"
+      parameters:
+        recipients:
+          - "security.incidents@e-arc.com"
+        subject: "ACTION REQUIRED: True Positive Detection {{ trigger.event.detection_id }} in progress"
+        body: |
+          A new True Positive detection requires immediate investigation.
+
+          Detection ID: {{ trigger.event.detection_id }}
+          Severity: {{ trigger.event.severity }}
+          Internal Threat Score: {{ nodes.collect_internal_artifacts.output.internal_threat_score }}
+
+          The detection has been updated to 'in_progress' and assigned to the analyst team.
+          Link: https://falcon.crowdstrike.com/investigate/detections/{{ trigger.event.detection_id }}
+      next_node: "end_workflow"
+
+    - id: "end_workflow"
+      name: "End Workflow"
+      type: "end"
