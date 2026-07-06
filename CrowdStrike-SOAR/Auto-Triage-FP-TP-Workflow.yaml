@@ -1,0 +1,96 @@
+schema_version: "2026.06"
+workflow:
+  name: "Automated Triage: Endpoint Detection FP/TP Analysis"
+  description: "Automatically collects internal artifacts upon a new detection, performs an automated investigation, closes False Positives, and keeps True Positives in progress while notifying analysts."
+  enabled: true
+
+  trigger:
+    id: "trigger_new_detection"
+    type: "event"
+    node_type: "trigger"
+    name: "New Endpoint Detection"
+    event_class: "Detection"
+    conditions:
+      - field: "status"
+        operator: "EQUALS"
+        value: "new"
+
+  nodes:
+    - id: "action_collect_artifacts"
+      type: "action"
+      node_type: "action"
+      name: "Collect Internal Artifacts"
+      app: "Falcon Insight"
+      action: "get_process_details"
+      input:
+        device_id: "{{trigger.device.id}}"
+        process_id: "{{trigger.process.id}}"
+      next_nodes:
+        - "action_ti_lookup"
+
+    - id: "action_ti_lookup"
+      type: "action"
+      node_type: "action"
+      name: "Automated Investigation"
+      app: "Falcon Intelligence"
+      action: "get_indicator_summary"
+      input:
+        indicator: "{{trigger.behavior.sha256}}"
+      next_nodes:
+        - "condition_evaluate_tp_fp"
+
+    - id: "condition_evaluate_tp_fp"
+      type: "condition"
+      node_type: "condition"
+      name: "Evaluate True Positive vs False Positive"
+      expression: "{{action_ti_lookup.malicious_confidence}} == 'high'"
+      branches:
+        true:
+          - "action_update_tp"
+        false:
+          - "action_update_fp"
+
+    - id: "action_update_fp"
+      type: "action"
+      node_type: "action"
+      name: "Close False Positive Detection"
+      app: "Falcon Endpoint Protection"
+      action: "update_detection"
+      input:
+        detection_id: "{{trigger.id}}"
+        status: "closed"
+        comment: "Automatically closed by SOAR workflow: Artifacts indicate False Positive."
+      next_nodes: []
+
+    - id: "action_update_tp"
+      type: "action"
+      node_type: "action"
+      name: "Keep In Progress for Analyst"
+      app: "Falcon Endpoint Protection"
+      action: "update_detection"
+      input:
+        detection_id: "{{trigger.id}}"
+        status: "in_progress"
+        comment: "Automated investigation confirms True Positive. Escalated to analyst."
+      next_nodes:
+        - "action_notify_analyst"
+
+    - id: "action_notify_analyst"
+      type: "action"
+      node_type: "action"
+      name: "Notify Analyst"
+      app: "Email Integration"
+      action: "send_email"
+      input:
+        recipients: ["security.incidents@e-arc.com"]
+        subject: "[URGENT] True Positive Detection - Action Required"
+        body: |
+          A True Positive detection has been identified and requires immediate manual investigation.
+
+          Detection ID: {{trigger.id}}
+          Device: {{trigger.device.hostname}}
+          Indicator: {{trigger.behavior.sha256}}
+          Confidence: {{action_ti_lookup.malicious_confidence}}
+
+          Please review the Falcon console.
+      next_nodes: []
