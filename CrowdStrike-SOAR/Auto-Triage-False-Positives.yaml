@@ -1,0 +1,85 @@
+name: Auto-Triage Detections and Close False Positives
+description: >
+  Triggered on a new detection. Collects internal artifacts and
+  performs an automatic investigation. If the investigation confirms a true positive,
+  updates the detection status to 'in progress' and emails the analyst.
+  If it is a false positive, closes the detection automatically.
+version: 1
+
+trigger:
+  type: event
+  event:
+    topic: detection
+    condition: "{{ event.status == 'new' }}"
+
+nodes:
+  - id: collect_artifacts
+    name: Collect Internal Artifacts
+    type: action
+    action:
+      app: generic
+      operation: get_artifacts
+      parameters:
+        detection_id: "{{ trigger.event.detection_id }}"
+    next:
+      - id: automatic_investigation
+
+  - id: automatic_investigation
+    name: Automatic Investigation
+    type: action
+    action:
+      app: threat_intel
+      operation: analyze_artifacts
+      parameters:
+        data: "{{ nodes.collect_artifacts.output.data }}"
+    next:
+      - id: triage_condition
+
+  - id: triage_condition
+    name: Triage Condition (True vs False Positive)
+    type: condition
+    conditions:
+      - name: True Positive
+        expression: "{{ nodes.automatic_investigation.output.verdict == 'true_positive' }}"
+        next:
+          - id: update_in_progress
+      - name: False Positive
+        expression: "{{ nodes.automatic_investigation.output.verdict == 'false_positive' }}"
+        next:
+          - id: close_false_positive
+
+  - id: update_in_progress
+    name: Set Detection In Progress
+    type: action
+    action:
+      app: crowdstrike
+      operation: update_detection
+      parameters:
+        detection_id: "{{ trigger.event.detection_id }}"
+        status: "in_progress"
+    next:
+      - id: notify_analyst
+
+  - id: notify_analyst
+    name: Notify Analyst
+    type: action
+    action:
+      app: email
+      operation: send_email
+      parameters:
+        to: "security.incidents@e-arc.com"
+        subject: "Action Required: True Positive Detection - {{ trigger.event.detection_id }}"
+        body: "A detection has been verified as a true positive and is now in progress. Please review immediately in the Falcon Console."
+    end: true
+
+  - id: close_false_positive
+    name: Close Detection (False Positive)
+    type: action
+    action:
+      app: crowdstrike
+      operation: update_detection
+      parameters:
+        detection_id: "{{ trigger.event.detection_id }}"
+        status: "closed"
+        resolution: "false_positive"
+    end: true
