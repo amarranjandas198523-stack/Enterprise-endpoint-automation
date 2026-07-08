@@ -1,0 +1,98 @@
+version: "1.0"
+name: "Auto-Investigate Detections and Close False Positives"
+description: >
+  Core automation SOAR fusion workflow. Triggered on new detections.
+  Collects internal artifacts and enriches with open-source OSINT (VirusTotal).
+  Evaluates confidence/maliciousness to automatically close False Positives
+  or assign True Positives to 'in-progress' and notify analysts.
+trigger:
+  id: trigger_new_detection
+  type: event.detection.new
+  conditions:
+    - field: detection.status
+      operator: EQUALS
+      value: "new"
+    - field: detection.severity
+      operator: IN
+      value: ["low", "medium", "high", "critical"]
+
+nodes:
+  - id: collect_internal_artifacts
+    name: "Collect Internal Artifacts"
+    type: action
+    action: crowdstrike.endpoint.get_process_details
+    parameters:
+      sensor_id: "{{ trigger.sensor_id }}"
+      process_id: "{{ trigger.process_id }}"
+    next:
+      - enrich_threat_intel
+
+  - id: enrich_threat_intel
+    name: "Enrich Threat Intelligence (VirusTotal)"
+    type: action
+    action: custom.http.request
+    parameters:
+      url: "https://www.virustotal.com/api/v3/files/{{ trigger.ioc.sha256 }}"
+      method: "GET"
+      headers:
+        x-apikey: "{{ configuration.VIRUSTOTAL_API_KEY }}"
+    next:
+      - evaluate_fp_tp
+
+  - id: evaluate_fp_tp
+    name: "Evaluate False Positive vs True Positive"
+    type: condition
+    conditions:
+      - operator: AND
+        rules:
+          - field: trigger.confidence
+            operator: LESS_THAN
+            value: 50
+          - field: collect_internal_artifacts.result.malicious_score
+            operator: LESS_THAN
+            value: 20
+          - field: enrich_threat_intel.result.data.attributes.last_analysis_stats.malicious
+            operator: EQUALS
+            value: 0
+    on_true:
+      - close_false_positive
+    on_false:
+      - set_in_progress
+
+  - id: close_false_positive
+    name: "Auto-Close False Positive"
+    type: action
+    action: crowdstrike.detection.update
+    parameters:
+      detection_id: "{{ trigger.detection_id }}"
+      status: "closed"
+      resolution: "false_positive"
+      comment: "Automatically closed. Investigated artifacts and threat intel found no malicious indicators."
+    next: []
+
+  - id: set_in_progress
+    name: "Set True Positive to In Progress"
+    type: action
+    action: crowdstrike.detection.update
+    parameters:
+      detection_id: "{{ trigger.detection_id }}"
+      status: "in_progress"
+      comment: "Automatically marked as in-progress. Artifacts and threat intel suggest malicious activity. Pending analyst review."
+    next:
+      - notify_soc_analyst
+
+  - id: notify_soc_analyst
+    name: "Notify SOC Analyst"
+    type: action
+    action: notification.email.send
+    parameters:
+      to: "security.incidents@e-arc.com"
+      subject: "URGENT: True Positive Detection in Progress - {{ trigger.detection_id }}"
+      body: |
+        A new True Positive detection requires your attention.
+        Detection ID: {{ trigger.detection_id }}
+        Hostname: {{ trigger.hostname }}
+        Threat Intel: Malicious indicators detected from VirusTotal enrichment.
+        Artifacts collected from endpoint for investigation.
+        Please review the detection in the CrowdStrike console immediately.
+    next: []
