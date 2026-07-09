@@ -1,0 +1,58 @@
+version: "1.0"
+name: Auto-Triage and False Positive Closure
+description: Collect artifacts for new detections, evaluate, close false positives, and escalate true positives.
+trigger:
+  id: trigger_detection
+  type: Event
+  event: Detection
+  filters:
+    - field: status
+      operator: EQUALS
+      value: new
+
+actions:
+  - id: collect_artifacts
+    type: RTR_Run_Script
+    properties:
+      host_id: "{trigger.host_id}"
+      script_name: collect_triage_artifacts
+    next:
+      - condition: success
+        action: analyze_results
+
+  - id: analyze_results
+    type: Condition
+    properties:
+      expression: "{actions.collect_artifacts.results.is_malicious} == true"
+    next:
+      - condition: "true"
+        action: set_in_progress
+      - condition: "false"
+        action: close_false_positive
+
+  - id: close_false_positive
+    type: Update_Detection
+    properties:
+      detection_id: "{trigger.detection_id}"
+      status: closed
+      comment: "Closed by SOAR: Verified as False Positive after internal artifact collection."
+    next: []
+
+  - id: set_in_progress
+    type: Update_Detection
+    properties:
+      detection_id: "{trigger.detection_id}"
+      status: in_progress
+      comment: "Updated by SOAR: Verified as True Positive. Artifacts attached."
+    next:
+      - condition: success
+        action: notify_analyst
+
+  - id: notify_analyst
+    type: Send_Email
+    properties:
+      recipients:
+        - "security.incidents@e-arc.com"
+      subject: "[Action Required] True Positive Escalated - {trigger.detection_id}"
+      body: "Detection {trigger.detection_id} on host {trigger.host_id} was confirmed as True Positive. Status set to In Progress."
+    next: []
