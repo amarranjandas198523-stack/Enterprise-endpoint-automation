@@ -1,0 +1,80 @@
+name: Triage and Investigate Detections
+description: "Core automation SOAR fusion workflow for closing false positive detections after collecting internal artifacts, and keeping true positives in progress for analysts."
+version: 1.0.0
+type: playbook
+trigger:
+  type: event
+  event_type: detection_created
+  conditions:
+    - field: status
+      operator: equals
+      value: "new"
+nodes:
+  - id: start_node
+    type: trigger
+    next: collect_artifacts
+
+  - id: collect_artifacts
+    type: action
+    action_type: run_script
+    description: "Collect internal artifacts from the endpoint associated with the detection."
+    parameters:
+      script_name: "collect_endpoint_artifacts"
+      target_host: "{{trigger.event.sensor_id}}"
+    next: run_investigation
+
+  - id: run_investigation
+    type: action
+    action_type: run_playbook
+    description: "Run automated investigation on the collected artifacts."
+    parameters:
+      playbook_name: "automated_artifact_investigation"
+      artifacts: "{{nodes.collect_artifacts.output.artifacts}}"
+    next: evaluate_verdict
+
+  - id: evaluate_verdict
+    type: condition
+    description: "Evaluate whether the detection is a false positive or true positive based on investigation results."
+    conditions:
+      - condition_id: is_false_positive
+        field: "{{nodes.run_investigation.output.verdict}}"
+        operator: equals
+        value: "false_positive"
+        next: close_false_positive
+      - condition_id: is_true_positive
+        field: "{{nodes.run_investigation.output.verdict}}"
+        operator: equals
+        value: "true_positive"
+        next: update_true_positive
+    default_next: update_true_positive
+
+  - id: close_false_positive
+    type: action
+    action_type: update_detection
+    description: "Close the detection as a false positive."
+    parameters:
+      detection_id: "{{trigger.event.detection_id}}"
+      status: "closed"
+      resolution: "false_positive"
+      comment: "Automatically closed as false positive by SOAR workflow after artifact investigation."
+    next: null
+
+  - id: update_true_positive
+    type: action
+    action_type: update_detection
+    description: "Update the detection to 'In Progress' and assign to analyst queue."
+    parameters:
+      detection_id: "{{trigger.event.detection_id}}"
+      status: "in_progress"
+      comment: "True positive detected. Artifacts collected and investigation complete. Awaiting analyst review."
+    next: notify_analysts
+
+  - id: notify_analysts
+    type: action
+    action_type: send_email
+    description: "Notify security analysts about the true positive detection."
+    parameters:
+      to: "security.incidents@e-arc.com"
+      subject: "Action Required: True Positive Detection [{{trigger.event.detection_id}}]"
+      body: "A true positive detection has been verified.\n\nDetection ID: {{trigger.event.detection_id}}\nHost: {{trigger.event.sensor_id}}\n\nArtifacts and initial investigation results are available in the detection notes. Please review."
+    next: null
