@@ -1,0 +1,80 @@
+name: 'Automated Endpoint Detection Triage and Artifact Collection'
+description: 'Automatically investigates new endpoint detections, collects artifacts, and resolves False Positives or escalates True Positives.'
+
+trigger:
+    next:
+        - CheckSeverity
+    name: 'New Detection'
+    parameters:
+        $schema: https://json-schema.org/draft-07/schema
+        properties: {}
+        type: object
+    type: Event
+    event_type: detection_created
+
+actions:
+    InvestigateEndpoint:
+        id: InvestigateEndpointId
+        name: Investigate endpoint
+        next:
+            - EvaluateVerdict
+        properties:
+            device_id: ${data['detection.device_id']}
+            indicator: ${data['detection.indicator']}
+        version_constraint: ~1
+
+    CloseFalsePositive:
+        id: UpdateDetectionStatusId
+        name: Close detection
+        properties:
+            detection_id: ${data['detection.id']}
+            status: "closed"
+            resolution: "false_positive"
+            comment: "Automatically closed by SOAR workflow - Artifact investigation determined this is a False Positive."
+        version_constraint: ~1
+
+    SetInProgress:
+        id: UpdateDetectionStatusId
+        name: Update detection status
+        next:
+            - EmailAnalyst
+        properties:
+            detection_id: ${data['detection.id']}
+            status: "in_progress"
+            comment: "Automatically escalated by SOAR workflow - Artifact investigation determined this is a True Positive. Pending Analyst review."
+        version_constraint: ~1
+
+    EmailAnalyst:
+        id: SendEmailId
+        name: Send email
+        properties:
+            to: "security.incidents@e-arc.com"
+            subject: "[ACTION REQUIRED] True Positive Detection Escalated: ${data['detection.name']}"
+            body: >-
+                A new detection has been automatically triaged as a True Positive.
+
+                Detection ID: ${data['detection.id']}
+                Host: ${data['detection.hostname']}
+                Severity: ${data['detection.severity']}
+
+                Please review the detection in the Falcon console.
+        version_constraint: ~1
+
+conditions:
+    CheckSeverity:
+        next:
+            - InvestigateEndpoint
+        cel_expression: data['detection.severity'] in ['Low', 'Medium', 'High', 'Critical']
+        display:
+            - Severity is Low, Medium, High, or Critical
+
+    EvaluateVerdict:
+        next:
+            - CloseFalsePositive
+        cel_expression: data['InvestigateEndpoint.verdict'] == 'False Positive'
+        display:
+            - Verdict is False Positive
+        else:
+            - SetInProgress
+
+output_fields: []
