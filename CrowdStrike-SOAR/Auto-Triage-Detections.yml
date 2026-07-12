@@ -1,0 +1,53 @@
+schema_version: '2'
+name: Auto-Triage Detections
+description: >
+  Core automation workflow for closing false positive detections after artifact
+  collection and keeping true positives in progress for analysts.
+
+trigger:
+  node_id: trigger_detection
+  node_type: trigger
+  event_type: detection
+  transitions:
+    - target: action_collect_artifacts
+
+nodes:
+  - node_id: action_collect_artifacts
+    node_type: action
+    action_type: collect_artifacts
+    parameters:
+      detection_id: "{{ trigger.detection_id }}"
+    transitions:
+      - target: condition_investigate
+
+  - node_id: condition_investigate
+    node_type: condition
+    condition: "{{ nodes.action_collect_artifacts.result.is_true_positive }} == false"
+    transitions:
+      - target: action_close_false_positive
+        condition: true
+      - target: action_keep_in_progress
+        condition: false
+
+  - node_id: action_close_false_positive
+    node_type: action
+    action_type: update_detection
+    parameters:
+      status: closed
+      resolution: false_positive
+      comment: "Automatically closed as false positive after artifact collection."
+    transitions:
+      - target: end_node
+
+  - node_id: action_keep_in_progress
+    node_type: action
+    action_type: update_detection
+    parameters:
+      status: in_progress
+      assigned_to: security.incidents@e-arc.com
+      comment: "True positive detected. Kept in progress for analyst review."
+    transitions:
+      - target: end_node
+
+  - node_id: end_node
+    node_type: end
