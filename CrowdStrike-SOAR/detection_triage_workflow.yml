@@ -1,0 +1,57 @@
+name: "False Positive Detection Auto-Closure and Analyst Routing Workflow"
+description: "Automatically collects artifacts on new detections, automatically closes false positives, keeps true positives in progress, and notifies the security team."
+schema_version: "2026.06"
+
+nodes:
+  - node_id: "node_trigger"
+    node_type: "trigger"
+    event_type: "DetectionEvent"
+    transitions:
+      - next_node: "node_collect_artifacts"
+
+  - node_id: "node_collect_artifacts"
+    node_type: "action"
+    integration: "Falcon Endpoint"
+    action: "CollectInternalArtifacts"
+    input:
+      device_id: "{{ trigger.event.device_id }}"
+    transitions:
+      - next_node: "node_investigation_condition"
+
+  - node_id: "node_investigation_condition"
+    node_type: "condition"
+    transitions:
+      - condition: "{{ node_collect_artifacts.output.investigation_result }} == 'false_positive'"
+        next_node: "node_close_false_positive"
+      - condition: "{{ node_collect_artifacts.output.investigation_result }} == 'true_positive'"
+        next_node: "node_keep_in_progress"
+
+  - node_id: "node_close_false_positive"
+    node_type: "action"
+    integration: "Falcon Alerts"
+    action: "UpdateAlert"
+    input:
+      alert_id: "{{ trigger.event.alert_id }}"
+      status: "closed"
+      reason: "false_positive"
+    transitions: []
+
+  - node_id: "node_keep_in_progress"
+    node_type: "action"
+    integration: "Falcon Alerts"
+    action: "UpdateAlert"
+    input:
+      alert_id: "{{ trigger.event.alert_id }}"
+      status: "in_progress"
+    transitions:
+      - next_node: "node_notify_analyst"
+
+  - node_id: "node_notify_analyst"
+    node_type: "action"
+    integration: "Email Notification"
+    action: "SendEmail"
+    input:
+      recipient: "security.incidents@e-arc.com"
+      subject: "True Positive Detection - In Progress"
+      body: "A detection on device {{ trigger.event.device_id }} was investigated and confirmed as a true positive. It has been kept in progress for analyst review."
+    transitions: []
