@@ -1,0 +1,64 @@
+name: "False Positive Detection Triage and Escalation"
+description: "Core automation SOAR fusion workflow to triage detections based on June 2026 CrowdStrike reference. Collects internal artifacts, automatically investigates, closes false positives, and keeps true positives in progress while notifying analysts."
+schema_version: "2026.06"
+nodes:
+  - node_id: "node_trigger"
+    node_type: "trigger"
+    trigger_type: "detection_created"
+    transitions:
+      - next_node_id: "node_collect_artifacts"
+
+  - node_id: "node_collect_artifacts"
+    node_type: "action"
+    action_type: "collect_internal_artifacts"
+    parameters:
+      detection_id: "{{trigger.detection_id}}"
+      host_id: "{{trigger.host_id}}"
+    transitions:
+      - next_node_id: "node_automatic_investigation"
+
+  - node_id: "node_automatic_investigation"
+    node_type: "action"
+    action_type: "investigate_artifacts"
+    parameters:
+      artifacts_data: "{{nodes.node_collect_artifacts.result}}"
+    transitions:
+      - next_node_id: "node_condition_verdict"
+
+  - node_id: "node_condition_verdict"
+    node_type: "condition"
+    condition_type: "evaluate_verdict"
+    transitions:
+      - next_node_id: "node_close_false_positive"
+        condition: "{{nodes.node_automatic_investigation.verdict}} == 'false_positive'"
+      - next_node_id: "node_keep_in_progress"
+        condition: "{{nodes.node_automatic_investigation.verdict}} == 'true_positive'"
+
+  - node_id: "node_close_false_positive"
+    node_type: "action"
+    action_type: "update_detection_status"
+    parameters:
+      detection_id: "{{trigger.detection_id}}"
+      status: "closed"
+      resolution: "false_positive"
+      comment: "Automated triage determined this is a false positive based on internal artifact analysis."
+    transitions: []
+
+  - node_id: "node_keep_in_progress"
+    node_type: "action"
+    action_type: "update_detection_status"
+    parameters:
+      detection_id: "{{trigger.detection_id}}"
+      status: "in_progress"
+      comment: "Automated triage determined this is a true positive. Kept in progress for manual analyst review."
+    transitions:
+      - next_node_id: "node_notify_analyst"
+
+  - node_id: "node_notify_analyst"
+    node_type: "action"
+    action_type: "send_email"
+    parameters:
+      to: "security.incidents@e-arc.com"
+      subject: "Action Required: True Positive Detection in Progress"
+      body: "Detection {{trigger.detection_id}} on host {{trigger.host_id}} has been verified as a true positive and kept in progress. Please review immediately."
+    transitions: []
