@@ -1,0 +1,39 @@
+- schema_version: 1.0
+  node_id: trigger_detection
+  node_type: trigger
+  app_id: crowdstrike
+  action_id: new_detection
+  transitions:
+    - node_id: collect_artifacts
+      node_type: action
+      app_id: core_automation
+      action_id: collect_artifacts
+      input_data:
+        target: "internal"
+      transitions:
+        - node_id: evaluate_detection
+          node_type: condition
+          transitions:
+            - node_id: close_false_positive
+              node_type: action
+              conditions: "collect_artifacts.result == false_positive"
+              app_id: crowdstrike
+              action_id: update_detection
+              input_data:
+                status: "closed"
+              transitions: []
+            - node_id: set_in_progress
+              node_type: action
+              conditions: "collect_artifacts.result == true_positive"
+              app_id: crowdstrike
+              action_id: update_detection
+              input_data:
+                status: "in_progress"
+              transitions:
+                - node_id: notify_analyst
+                  node_type: action
+                  app_id: email
+                  action_id: send_email
+                  input_data:
+                    to: "security.incidents@e-arc.com"
+                  transitions: []
