@@ -1,0 +1,64 @@
+- schema_version: "1.0"
+  node_id: "trigger_1"
+  node_type: "trigger"
+  app_id: "crowdstrike"
+  action_id: "new_detection"
+  input_data:
+    severity: "High"
+  transitions:
+    - node_id: "collect_artifacts_1"
+
+- node_id: "collect_artifacts_1"
+  node_type: "action"
+  app_id: "crowdstrike_rtr"
+  action_id: "run_script"
+  input_data:
+    script_name: "collect_internal_artifacts"
+    host_id: "{{trigger.host_id}}"
+  transitions:
+    - node_id: "analyze_artifacts_1"
+
+- node_id: "analyze_artifacts_1"
+  node_type: "action"
+  app_id: "http"
+  action_id: "post"
+  input_data:
+    url: "https://internal.secops.local/analyze"
+    body: "{{collect_artifacts_1.output}}"
+  transitions:
+    - node_id: "close_false_positive_1"
+      conditions: "result == false_positive"
+    - node_id: "escalate_true_positive_1"
+      conditions: "result == true_positive"
+
+- node_id: "close_false_positive_1"
+  node_type: "action"
+  app_id: "crowdstrike"
+  action_id: "update_detection"
+  input_data:
+    detection_id: "{{trigger.detection_id}}"
+    status: "closed"
+    disposition: "false_positive"
+    comment: "Closed as false positive after automated internal artifact collection and analysis."
+  transitions: []
+
+- node_id: "escalate_true_positive_1"
+  node_type: "action"
+  app_id: "crowdstrike"
+  action_id: "update_detection"
+  input_data:
+    detection_id: "{{trigger.detection_id}}"
+    status: "in_progress"
+    comment: "True positive identified by automated investigation. Left in progress for analyst."
+  transitions:
+    - node_id: "notify_analyst_1"
+
+- node_id: "notify_analyst_1"
+  node_type: "action"
+  app_id: "email"
+  action_id: "send_email"
+  input_data:
+    to: "security.incidents@e-arc.com"
+    subject: "True Positive Detection Escalate: {{trigger.detection_id}}"
+    body: "A detection has been verified as a true positive and left in progress for manual analysis."
+  transitions: []
